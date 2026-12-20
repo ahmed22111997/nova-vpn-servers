@@ -1,0 +1,52 @@
+# Nova VPN: refreshes the VPN Gate server list every hour and publishes it
+# on the "data" branch, so the app can read it from GitHub when vpngate.net is blocked.
+name: Update server list
+
+on:
+  schedule:
+    - cron: "7 * * * *"   # every hour
+  workflow_dispatch:       # "Run workflow" button for a manual run
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-server-list
+  cancel-in-progress: true
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download VPN Gate list
+        run: |
+          set -u
+          ok=""
+          for i in 1 2 3; do
+            for url in https://www.vpngate.net/api/iphone/ http://www.vpngate.net/api/iphone/; do
+              if curl -fsSL --max-time 60 -A "Mozilla/5.0" "$url" -o vpngate.csv \
+                 && grep -q '^\*vpn_servers' vpngate.csv \
+                 && [ "$(wc -l < vpngate.csv)" -gt 10 ]; then
+                ok=1; break 2
+              fi
+            done
+            sleep 20
+          done
+          if [ -z "$ok" ]; then
+            echo "::error::Could not download the VPN Gate list; keeping the previous copy."
+            exit 1
+          fi
+          echo "Servers: $(($(wc -l < vpngate.csv) - 3))"
+
+      - name: Publish to the data branch
+        run: |
+          mkdir out && mv vpngate.csv out/ && cd out
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > updated.txt
+          git init -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add vpngate.csv updated.txt
+          git commit -q -m "Server list $(cat updated.txt)"
+          # Force-push a single commit so the repository never grows.
+          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data
